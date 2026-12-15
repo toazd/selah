@@ -11,8 +11,8 @@ dependencies:
   path: ^1.9.1
   sqflite_common_ffi: ^2.3.0
   shared_preferences: ^2.2.2
-  window_manager: ^0.5.1
-  screen_retriever: ^0.2.0
+  window_manager: ^0.7.2
+  screen_retriever: ^0.4.2
   path_provider: ^2.0.0
   file_picker: ^13.1.0
   archive: ^4.0.7
@@ -27,6 +27,7 @@ dependencies:
   url_launcher: ^6.3.2
   material_ui: ^1.0.0
   sqflite: ^2.4.4
+  cupertino_ui: ^1.1.8
 
 dev_dependencies:
   flutter_test:

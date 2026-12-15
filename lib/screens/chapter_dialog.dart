@@ -395,8 +395,9 @@ class _ChapterDialogState extends State<ChapterDialog> {
   Future<Size> _getDialogSize(BuildContext context) async {
     try {
       // Get primary display size for screen-aware sizing
-      final primaryDisplay = await screenRetriever.getPrimaryDisplay();
-      final screenSize = primaryDisplay.size;
+      final primaryDisplay = DisplayManager.instance.getPrimary();
+      final screenSize =
+          primaryDisplay?.size.toSize() ?? MediaQuery.sizeOf(context);
 
       // Define breakpoints and size factors
       double widthFactor;

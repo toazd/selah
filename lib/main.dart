@@ -1,5 +1,6 @@
 // ignore_for_file: no_leading_underscores_for_local_identifiers
 
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'supabase_config.dart';
 import 'package:material_ui/material_ui.dart';
@@ -984,7 +985,8 @@ Future<void> _saveAllCurrentPrefs() async {
     // This guards against GTK window being destroyed while trying to query its state
     if (!kIsWeb && (!(Platform.isAndroid || Platform.isIOS))) {
       try {
-        isMaximized = await windowManager.isMaximized();
+        final window = WindowManager.instance.getCurrent();
+        isMaximized = window?.isMaximized ?? false;
       } catch (e) {
         // Window may be destroyed during shutdown, use default value
         ErrorHandler.logError(
@@ -996,7 +998,8 @@ Future<void> _saveAllCurrentPrefs() async {
       }
 
       try {
-        size = await windowManager.getSize();
+        final window = WindowManager.instance.getCurrent();
+        size = window?.size.toSize();
       } catch (e) {
         // Window may be destroyed during shutdown, use default value
         ErrorHandler.logError(
@@ -1142,14 +1145,12 @@ class BibleStudyApp extends StatelessWidget {
                                             return MaterialApp(
                                               title: 'Selah',
                                               localizationsDelegates: const [
-                                                flutter_localizations
-                                                    .GlobalMaterialLocalizations
+                                                GlobalMaterialLocalizations
                                                     .delegate,
                                                 flutter_localizations
                                                     .GlobalWidgetsLocalizations
                                                     .delegate,
-                                                flutter_localizations
-                                                    .GlobalCupertinoLocalizations
+                                                GlobalCupertinoLocalizations
                                                     .delegate,
                                                 FlutterQuillLocalizations
                                                     .delegate,
@@ -1533,10 +1534,20 @@ class MultiBibleView extends StatefulWidget {
 }
 
 // Save window state to shared preferences on close
-class _WindowManagerListener extends WindowListener {
-  @override
-  Future<bool> onWindowEvent(String eventName) async {
-    if (eventName == 'close') {
+class _WindowManagerListener {
+  Future<void> onWindowEvent(WindowEvent event) async {
+    if (event is WindowCloseRequestedEvent) {
+      if (kDebugMode) {
+        debugPrint('[ShutdownTrace] close request received');
+      }
+
+      final wasCancelled = event.request.cancel();
+      if (kDebugMode) {
+        debugPrint(
+          '[ShutdownTrace] close request cancel result: $wasCancelled',
+        );
+      }
+
       final BuildContext? currentContext = navigatorKey.currentContext;
 
       if (currentContext == null) {
@@ -1553,6 +1564,9 @@ class _WindowManagerListener extends WindowListener {
       // Save all current app preferences
       try {
         await _saveAllCurrentPrefs();
+        if (kDebugMode) {
+          debugPrint('[ShutdownTrace] preferences saved');
+        }
       } catch (e) {
         // Continue closing even if saving preferences fails
         ErrorHandler.logError(
@@ -1564,8 +1578,14 @@ class _WindowManagerListener extends WindowListener {
 
       // Check and perform Supabase Sync only if there are pending changes
       if (Supabase.instance.client.auth.currentUser != null) {
+        if (kDebugMode) {
+          debugPrint('[ShutdownTrace] signed-in user found');
+        }
         final syncService = SupabaseSyncService();
         bool canConnect = await syncService.checkSupabaseConnection();
+        if (kDebugMode) {
+          debugPrint('[ShutdownTrace] connection check: $canConnect');
+        }
 
         if (canConnect) {
           // Show sync dialog
@@ -1579,7 +1599,13 @@ class _WindowManagerListener extends WindowListener {
 
           // Perform sync (Awaited blocking operation 2)
           try {
+            if (kDebugMode) {
+              debugPrint('[ShutdownTrace] syncAll started');
+            }
             await syncService.syncAll();
+            if (kDebugMode) {
+              debugPrint('[ShutdownTrace] syncAll completed');
+            }
           } catch (e) {
             // Continue closing even if sync fails
             ErrorHandler.logError(
@@ -1597,6 +1623,8 @@ class _WindowManagerListener extends WindowListener {
 
         // Properly dispose sync service to handle retry queues
         syncService.dispose();
+      } else if (kDebugMode) {
+        debugPrint('[ShutdownTrace] no signed-in user; sync skipped');
       }
 
       // Properly dispose the listeners
@@ -1611,10 +1639,10 @@ class _WindowManagerListener extends WindowListener {
       try {
         _releaseSingleInstanceLock();
       } catch (_) {}
+      if (kDebugMode) {
+        debugPrint('[ShutdownTrace] shutdown complete; exiting');
+      }
       exit(0);
-    } else {
-      // For all other window events, allow default behavior
-      return true;
     }
   }
 }
@@ -1625,6 +1653,8 @@ class _MultiBibleViewState extends State<MultiBibleView>
   bool _windowManagerInitialized = false;
   bool _fullscreenChanging = false;
   _WindowManagerListener? _windowListener;
+  ListenerId? _windowListenerId;
+  Window? _windowForListener;
   bool _wasMaximizedBeforeFullscreen =
       false; // Track maximized state before fullscreen
   String _drawerUsername = 'Unknown';
@@ -1843,8 +1873,9 @@ class _MultiBibleViewState extends State<MultiBibleView>
     // Remove window listener if it exists
     if (!kIsWeb &&
         (Platform.isWindows || Platform.isLinux || Platform.isMacOS) &&
-        _windowListener != null) {
-      windowManager.removeListener(_windowListener!);
+        _windowListenerId != null) {
+      (_windowForListener ?? WindowManager.instance.getCurrent())
+          ?.removeListener(_windowListenerId!);
     }
 
     // Remove binding observer
@@ -1914,11 +1945,34 @@ class _MultiBibleViewState extends State<MultiBibleView>
   void _initWindowManager() async {
     if (!kIsWeb &&
         (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
-      windowManager.ensureInitialized();
+      Window? window;
+      for (var attempt = 0; attempt < 20; attempt++) {
+        window = WindowManager.instance.getCurrent();
+        if (window != null) break;
+        await Future.delayed(const Duration(milliseconds: 50));
+      }
+
+      if (window == null) {
+        if (kDebugMode) {
+          debugPrint('[ShutdownTrace] current window unavailable');
+        }
+        return;
+      }
+
+      // Register before awaiting preferences so an immediate close is handled.
+      _windowListener ??= _WindowManagerListener();
+      _windowForListener ??= window;
+      _windowListenerId ??= window.addListener(_windowListener!.onWindowEvent);
+      if (kDebugMode) {
+        debugPrint(
+          '[ShutdownTrace] close listener registered for window ${window.id}',
+        );
+      }
 
       // Get primary display size for screen-aware sizing
-      final primaryDisplay = await screenRetriever.getPrimaryDisplay();
-      final screenSize = primaryDisplay.size;
+      final primaryDisplay = DisplayManager.instance.getPrimary();
+      final screenSize =
+          primaryDisplay?.size.toSize() ?? const Size(1920, 1080);
 
       // Only load saved window size and maximized state from preferences if not mobile
       final prefs = await SharedPreferences.getInstance();
@@ -1933,31 +1987,18 @@ class _MultiBibleViewState extends State<MultiBibleView>
         }
       }
 
-      final options = WindowOptions(
-        size: (!maximized && width != null && height != null)
-            ? Size(width, height)
-            : const Size(900, 700),
-        center: true,
-        //backgroundColor: Colors.transparent, // enabling this causes problems with shading on desktop
-        skipTaskbar: false,
-        titleBarStyle: TitleBarStyle.normal,
-      );
-      await windowManager.waitUntilReadyToShow(options, () async {
-        await windowManager.show();
-        await windowManager.focus();
-        // Restore maximized state if needed
-        if (maximized) {
-          await windowManager.maximize();
-        }
-      });
+      final size = (!maximized && width != null && height != null)
+          ? Size(width, height)
+          : const Size(900, 700);
+      window.setSize(size.toNative(), false);
+      window.center();
+      window.show();
+      window.focus();
+      if (maximized) {
+        window.maximize();
+      }
 
-      // Keep a reference to the listener
-      _windowListener ??= _WindowManagerListener();
-      windowManager.addListener(_windowListener!);
       _windowManagerInitialized = true;
-
-      // Optionally, override the window close event to ensure preferences are saved
-      windowManager.setPreventClose(true);
     }
   }
 
@@ -2917,28 +2958,31 @@ class _MultiBibleViewState extends State<MultiBibleView>
 
         if (!kIsWeb &&
             (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+          final window = WindowManager.instance.getCurrent();
+          if (window == null) return;
+
           if (fullscreenNotifier.value) {
             // Save maximized state before entering fullscreen
-            _wasMaximizedBeforeFullscreen = await windowManager.isMaximized();
+            _wasMaximizedBeforeFullscreen = window.isMaximized;
 
             bool isMaximized = _wasMaximizedBeforeFullscreen;
             if (isMaximized) {
-              await windowManager.setFullScreen(false);
-              await windowManager.unmaximize();
+              window.isFullScreen = false;
+              window.unmaximize();
             }
           } else {
             // Exiting fullscreen: restore maximized state if needed
-            await windowManager.setFullScreen(false);
+            window.isFullScreen = false;
 
             if (_wasMaximizedBeforeFullscreen) {
               //await Future.delayed(Duration(milliseconds: 150));
-              await windowManager.show();
-              await windowManager.maximize();
+              window.show();
+              window.maximize();
               _wasMaximizedBeforeFullscreen = false;
             }
           }
 
-          await windowManager.setFullScreen(fullscreenNotifier.value);
+          window.isFullScreen = fullscreenNotifier.value;
         }
       } else {
         await _setMobileSystemFullscreen(fullscreenNotifier.value);
